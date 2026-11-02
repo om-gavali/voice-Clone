@@ -30,6 +30,9 @@ export default function AudioResultCard({
   toneName,
   speed,
   cfgStrength,
+  pitchShift,
+  generationTimeSeconds,
+  device,
 }) {
   // Format state: Default format is MP3
   const [selectedFormat, setSelectedFormat] = useState('mp3');
@@ -167,7 +170,7 @@ export default function AudioResultCard({
       )}
 
       {/* Synthesis metadata badges */}
-      {(toneName || speed !== undefined || cfgStrength !== undefined) && (
+      {(toneName || speed !== undefined || cfgStrength !== undefined || (pitchShift !== undefined && pitchShift !== null && pitchShift !== 0) || generationTimeSeconds) && (
         <div className="flex flex-wrap items-center gap-2 mb-4">
           {toneName && (
             <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 border border-violet-100 dark:border-violet-800/60">
@@ -182,6 +185,16 @@ export default function AudioResultCard({
           {cfgStrength !== undefined && (
             <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-100 dark:border-amber-800/60">
               <span className="font-bold">CFG:</span> {cfgStrength}
+            </span>
+          )}
+          {pitchShift !== undefined && pitchShift !== null && pitchShift !== 0 && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-100 dark:border-emerald-800/60">
+              <span className="font-bold">Pitch:</span> {pitchShift > 0 ? `+${pitchShift}` : pitchShift} st
+            </span>
+          )}
+          {generationTimeSeconds && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+              <span className="font-bold">Synthesized in:</span> {generationTimeSeconds}s{device ? ` • ${device.toUpperCase()}` : ''}
             </span>
           )}
         </div>

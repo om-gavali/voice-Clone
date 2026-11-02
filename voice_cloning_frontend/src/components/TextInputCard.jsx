@@ -1,6 +1,6 @@
 import React from 'react';
 import { Sparkles, PlayCircle, Clock } from 'lucide-react';
-import { estimateSynthesisSeconds, formatDuration } from '../utils/timeEstimator';
+import { estimateSynthesisSeconds, formatDuration, getActiveHardwareDevice } from '../utils/timeEstimator';
 
 export default function TextInputCard({
   referenceText,
@@ -14,6 +14,7 @@ export default function TextInputCard({
   const chars = (targetText || '').trim().length;
   const words = (targetText || '').trim().split(/\s+/).filter(Boolean).length;
   const estimatedSec = estimateSynthesisSeconds(targetText, speed);
+  const activeDevice = getActiveHardwareDevice();
   return (
     <div className="space-y-6">
       {/* Sample presets shortcut banner */}
@@ -126,6 +127,9 @@ export default function TextInputCard({
                   <strong className="font-semibold font-mono text-sky-800 dark:text-sky-200">
                     {formatDuration(estimatedSec)}
                   </strong>
+                  <span className="text-[10px] text-sky-600/75 dark:text-sky-400/75 uppercase font-mono ml-1 font-semibold">
+                    ({activeDevice})
+                  </span>
                 </span>
               </div>
             </div>

@@ -1,7 +1,8 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { UploadCloud, X, FileAudio } from 'lucide-react';
+import { UploadCloud, X, FileAudio, Loader2 } from 'lucide-react';
+import { decodeAudioSource, encodeToWav } from '../utils/audioConverter';
 
-const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB
+const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB (Django backend serializer limit)
 const ALLOWED_EXTENSIONS = /\.(wav|mp3|m4a|ogg|flac)$/i;
 
 /**
@@ -19,6 +20,7 @@ function isAudioFile(f) {
 export default function AudioUpload({ file, onFileSelect, onRemoveFile, onError }) {
   const [isDragging, setIsDragging] = useState(false);
   const [previewUrl, setPreviewUrl] = useState(null);
+  const [isConvertingAudio, setIsConvertingAudio] = useState(false);
   const fileInputRef = useRef(null);
 
   // Generate preview object URL whenever file changes
@@ -48,15 +50,40 @@ export default function AudioUpload({ file, onFileSelect, onRemoveFile, onError 
     setIsDragging(false);
   };
 
-  const validateAndSelect = (selected) => {
+  const validateAndSelect = async (selected) => {
     if (!isAudioFile(selected)) {
-      if (onError) onError('Invalid file type. Please upload an audio file (.wav, .mp3, .m4a, .ogg, .flac).');
+      if (onError) onError('Invalid file type. Please upload a WAV audio file (.wav, .mp3, .m4a, .ogg).');
       return;
     }
     if (selected.size > MAX_FILE_SIZE_BYTES) {
-      if (onError) onError(`File is too large (${(selected.size / (1024 * 1024)).toFixed(1)} MB). Maximum allowed size is 25 MB.`);
+      if (onError) onError(`File is too large (${(selected.size / (1024 * 1024)).toFixed(1)} MB). Maximum allowed size is 20 MB.`);
       return;
     }
+
+    // Django backend strictly requires a WAV file with PCM audio.
+    // If user uploaded an MP3, M4A, OGG, or FLAC, auto-transcode to standard WAV in the browser.
+    if (!selected.name.toLowerCase().endsWith('.wav')) {
+      setIsConvertingAudio(true);
+      try {
+        const audioBuffer = await decodeAudioSource(selected);
+        const wavBlob = encodeToWav(audioBuffer);
+        const baseName = selected.name.replace(/\.[^/.]+$/, '');
+        const convertedFile = new File([wavBlob], `${baseName}.wav`, {
+          type: 'audio/wav',
+          lastModified: Date.now(),
+        });
+        onFileSelect(convertedFile);
+      } catch (err) {
+        console.error('Audio pre-conversion error:', err);
+        if (onError) {
+          onError('Failed to convert uploaded audio to WAV format. Please upload a standard .wav recording.');
+        }
+      } finally {
+        setIsConvertingAudio(false);
+      }
+      return;
+    }
+
     onFileSelect(selected);
   };
 
@@ -109,7 +136,7 @@ export default function AudioUpload({ file, onFileSelect, onRemoveFile, onError 
           <span className="text-rose-500 font-bold">*</span>
         </label>
         <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-          WAV, MP3, M4A, OGG
+          WAV (Max 20MB)
         </span>
       </div>
 
@@ -117,7 +144,21 @@ export default function AudioUpload({ file, onFileSelect, onRemoveFile, onError 
         Upload a clear recording of the voice you want to clone (3 to 15 seconds works best).
       </p>
 
-      {!file ? (
+      {isConvertingAudio ? (
+        <div className="border-2 border-dashed border-sky-400 dark:border-sky-500 rounded-xl p-8 text-center bg-sky-50/50 dark:bg-sky-950/30 flex flex-col items-center justify-center gap-3">
+          <div className="w-12 h-12 rounded-full bg-sky-100 dark:bg-sky-900 text-sky-600 dark:text-sky-300 flex items-center justify-center animate-pulse">
+            <Loader2 className="w-6 h-6 animate-spin" />
+          </div>
+          <div>
+            <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+              Converting Audio to WAV Format...
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Optimizing reference audio for the IndicF5 voice model
+            </p>
+          </div>
+        </div>
+      ) : !file ? (
         <div
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
@@ -138,7 +179,7 @@ export default function AudioUpload({ file, onFileSelect, onRemoveFile, onError 
               <span className="text-sky-600 dark:text-sky-400 font-semibold hover:underline">Click to upload</span> or drag and drop
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Supports .wav, .mp3, .m4a (Max 25MB)
+              Supports .wav, .mp3, .m4a (Auto-converts to 16-bit WAV, Max 20MB)
             </p>
           </div>
         </div>

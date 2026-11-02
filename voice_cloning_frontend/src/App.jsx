@@ -114,6 +114,12 @@ function VoiceStudioContent() {
       audioFormat: 'wav',
       audioSizeBytes: demoWav.size,
       message: 'Demo Voice Generated (Ready for Multi-Format Download)',
+      toneName: 'Corporate & Formal',
+      speed: 1.0,
+      cfgStrength: 2.0,
+      pitchShift: 0.0,
+      generationTimeSeconds: 2.1,
+      device: 'cuda',
     });
     setLastTargetText(sampleQuote);
     setIsLoading(false);
@@ -204,7 +210,8 @@ function VoiceStudioContent() {
       setLastTargetText(targetText.trim());
 
       // Update hardware performance calibration with actual measured time
-      recordActualSynthesisTime(elapsedSeconds, targetText);
+      const actualDuration = result.generationTimeSeconds || elapsedSeconds;
+      recordActualSynthesisTime(actualDuration, targetText, speed);
     } catch (err) {
       // Classify to get category + hint for rich error display
       const classified = classifyError(err, 'handleSubmit');
@@ -383,6 +390,9 @@ function VoiceStudioContent() {
             toneName={generationResult.toneName}
             speed={generationResult.speed}
             cfgStrength={generationResult.cfgStrength}
+            pitchShift={generationResult.pitchShift}
+            generationTimeSeconds={generationResult.generationTimeSeconds}
+            device={generationResult.device}
           />
         )}
       </main>

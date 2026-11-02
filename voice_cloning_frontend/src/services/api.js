@@ -4,6 +4,7 @@
  */
 
 import { VoiceCloneError, classifyError, ErrorCategory } from '../utils/errors';
+import { setDetectedHardwareDevice } from '../utils/timeEstimator';
 
 export const DEFAULT_API_BASE = 'http://127.0.0.1:8000';
 
@@ -37,7 +38,11 @@ export async function fetchTones(apiBaseUrl = DEFAULT_API_BASE) {
         ErrorCategory.SERVER
       );
     }
-    return await response.json();
+    const data = await response.json();
+    if (data?.device) {
+      setDetectedHardwareDevice(data.device);
+    }
+    return data;
   } catch (err) {
     throw classifyError(err, 'fetchTones');
   } finally {
@@ -219,9 +224,19 @@ export async function cloneVoice({ referenceAudio, referenceText, targetText, la
       const contentType = response.headers.get('content-type') || '';
       if (contentType.includes('application/json')) {
         const errJson = await response.json();
-        // Handle DRF validation error maps or custom { "error": "..." }
+        // Handle DRF validation error maps, custom error, or errors dictionary
         if (errJson.error) {
           errorMessage = errJson.error;
+        } else if (errJson.errors && typeof errJson.errors === 'object') {
+          // Backend serializer returns {"errors": {"field": ["msg"]}}
+          const fieldErrors = Object.entries(errJson.errors)
+            .map(([field, msgs]) => {
+              const label = field.replace(/_/g, ' ');
+              const text = Array.isArray(msgs) ? msgs.join(', ') : String(msgs);
+              return `${label}: ${text}`;
+            })
+            .join(' | ');
+          if (fieldErrors) errorMessage = fieldErrors;
         } else if (errJson.detail) {
           errorMessage = errJson.detail;
         } else if (errJson.message) {
@@ -229,7 +244,11 @@ export async function cloneVoice({ referenceAudio, referenceText, targetText, la
         } else {
           // Flatten field error lists
           const fieldErrors = Object.entries(errJson)
-            .map(([field, msgs]) => `${field}: ${Array.isArray(msgs) ? msgs.join(', ') : msgs}`)
+            .map(([field, msgs]) => {
+              const label = field.replace(/_/g, ' ');
+              const text = Array.isArray(msgs) ? msgs.join(', ') : (typeof msgs === 'object' ? JSON.stringify(msgs) : String(msgs));
+              return `${label}: ${text}`;
+            })
             .join(' | ');
           if (fieldErrors) errorMessage = fieldErrors;
         }
@@ -269,6 +288,10 @@ export async function cloneVoice({ referenceAudio, referenceText, targetText, la
     const base64Data = data.audio_data || data.audio_base64;
     const format = data.audio_format || 'wav';
 
+    if (data?.device) {
+      setDetectedHardwareDevice(data.device);
+    }
+
     if (base64Data) {
       const { audioUrl, blob } = base64ToBlobUrl(base64Data, format);
       return {
@@ -277,11 +300,14 @@ export async function cloneVoice({ referenceAudio, referenceText, targetText, la
         audioFormat: format,
         audioSizeBytes: data.audio_size_bytes || blob.size,
         message: data.message || 'Voice generated successfully',
-        // New response fields from backend (Section 5 & 7 of BACKEND_DOCUMENTATION.md)
+        // Response fields from backend
         speed: data.speed,
         tone: data.tone,
         toneName: data.tone_name,
         cfgStrength: data.cfg_strength,
+        pitchShift: data.pitch_shift,
+        generationTimeSeconds: data.generation_time_seconds,
+        device: data.device,
       };
     }
 
