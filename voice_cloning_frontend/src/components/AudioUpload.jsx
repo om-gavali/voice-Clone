@@ -1,47 +1,71 @@
-import React, { useRef, useState, useEffect } from 'react';
-import { UploadCloud, X, FileAudio, Loader2 } from 'lucide-react';
-import { decodeAudioSource, encodeToWav } from '../utils/audioConverter';
+import React, { useEffect, useRef, useState } from 'react';
+import { UploadCloud, X, FileAudio, Loader2, ShieldAlert, RefreshCw } from 'lucide-react';
+import {
+  formatAudioDuration,
+  formatAudioSize,
+  prepareReferenceAudio,
+} from '../utils/audioConverter';
 
-const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB (Django backend serializer limit)
-const ALLOWED_EXTENSIONS = /\.(wav|mp3|m4a|ogg|flac)$/i;
-
-/**
- * Returns true only when the File passes both MIME-type and extension checks.
- * - If the browser provides a non-empty type, it MUST start with "audio/".
- * - The filename extension must be in the allow-list.
- * This prevents renaming e.g. malicious.exe → malicious.wav.
- */
-function isAudioFile(f) {
-  const hasType = f.type && f.type.length > 0;
-  if (hasType && !f.type.startsWith('audio/')) return false;
-  return ALLOWED_EXTENSIONS.test(f.name);
-}
-
-export default function AudioUpload({ file, onFileSelect, onRemoveFile, onError }) {
+export default function AudioUpload({
+  file,
+  duration,
+  onFileSelect,
+  onRemoveFile,
+  onError,
+  disabled = false,
+}) {
   const [isDragging, setIsDragging] = useState(false);
+  const [isProcessing, setIsProcessing] = useState(false);
   const [previewUrl, setPreviewUrl] = useState(null);
-  const [isConvertingAudio, setIsConvertingAudio] = useState(false);
   const fileInputRef = useRef(null);
+  const previewUrlRef = useRef(null);
 
-  // Generate preview object URL whenever file changes
-  useEffect(() => {
-    if (!file) {
-      setPreviewUrl(null);
-      return;
+  const revokePreview = () => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
     }
+  };
 
-    const url = URL.createObjectURL(file);
-    setPreviewUrl(url);
-
+  useEffect(() => {
     return () => {
-      URL.revokeObjectURL(url);
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
     };
-  }, [file]);
+  }, []);
+
+  const handleSelectedFile = async (selected) => {
+    if (!selected || disabled || isProcessing) return;
+
+    setIsProcessing(true);
+    try {
+      const prepared = await prepareReferenceAudio(selected);
+      revokePreview();
+      const nextUrl = URL.createObjectURL(prepared.file);
+      previewUrlRef.current = nextUrl;
+      setPreviewUrl(nextUrl);
+      onFileSelect(prepared.file, prepared.duration);
+    } catch (err) {
+      if (onError) {
+        onError(err?.message || 'Invalid or corrupted audio file.');
+      }
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleRemove = () => {
+    revokePreview();
+    setPreviewUrl(null);
+    onRemoveFile();
+  };
 
   const handleDragOver = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    setIsDragging(true);
+    if (!disabled) setIsDragging(true);
   };
 
   const handleDragLeave = (e) => {
@@ -50,136 +74,107 @@ export default function AudioUpload({ file, onFileSelect, onRemoveFile, onError 
     setIsDragging(false);
   };
 
-  const validateAndSelect = async (selected) => {
-    if (!isAudioFile(selected)) {
-      if (onError) onError('Invalid file type. Please upload a WAV audio file (.wav, .mp3, .m4a, .ogg).');
-      return;
-    }
-    if (selected.size > MAX_FILE_SIZE_BYTES) {
-      if (onError) onError(`File is too large (${(selected.size / (1024 * 1024)).toFixed(1)} MB). Maximum allowed size is 20 MB.`);
-      return;
-    }
-
-    // Django backend strictly requires a WAV file with PCM audio.
-    // If user uploaded an MP3, M4A, OGG, or FLAC, auto-transcode to standard WAV in the browser.
-    if (!selected.name.toLowerCase().endsWith('.wav')) {
-      setIsConvertingAudio(true);
-      try {
-        const audioBuffer = await decodeAudioSource(selected);
-        const wavBlob = encodeToWav(audioBuffer);
-        const baseName = selected.name.replace(/\.[^/.]+$/, '');
-        const convertedFile = new File([wavBlob], `${baseName}.wav`, {
-          type: 'audio/wav',
-          lastModified: Date.now(),
-        });
-        onFileSelect(convertedFile);
-      } catch (err) {
-        console.error('Audio pre-conversion error:', err);
-        if (onError) {
-          onError('Failed to convert uploaded audio to WAV format. Please upload a standard .wav recording.');
-        }
-      } finally {
-        setIsConvertingAudio(false);
-      }
-      return;
-    }
-
-    onFileSelect(selected);
-  };
-
   const handleDrop = (e) => {
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
-
-    const droppedFiles = e.dataTransfer.files;
+    if (disabled) return;
+    const droppedFiles = e.dataTransfer?.files;
     if (droppedFiles && droppedFiles.length > 0) {
-      validateAndSelect(droppedFiles[0]);
+      handleSelectedFile(droppedFiles[0]);
     }
   };
 
   const handleInputChange = (e) => {
     if (e.target.files && e.target.files.length > 0) {
-      validateAndSelect(e.target.files[0]);
-      // Reset input so the same file can be re-selected after removal
+      handleSelectedFile(e.target.files[0]);
       e.target.value = '';
     }
   };
 
-  const formatFileSize = (bytes) => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  };
-
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-soft p-5 sm:p-6 transition-colors duration-200">
-      {/*
-        Single hidden file input rendered unconditionally so `fileInputRef` always
-        points to the same stable DOM node — fixes the dual-ref React anti-pattern
-        where the same ref was assigned to two different inputs in alternating branches.
-      */}
+    <section
+      aria-label="Reference audio section"
+      className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-soft p-5 sm:p-6 transition-colors duration-200"
+    >
       <input
         ref={fileInputRef}
+        id="reference-audio-input"
+        data-testid="reference-audio-input"
         type="file"
         accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac"
         onChange={handleInputChange}
+        disabled={disabled}
         className="hidden"
       />
 
-      <div className="flex items-center justify-between mb-3">
-        <label className="text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <label
+          id="reference-audio-label"
+          htmlFor="reference-audio-input"
+          className="text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2"
+        >
           <span className="flex items-center justify-center w-6 h-6 rounded-full bg-sky-100 dark:bg-sky-950/80 text-sky-700 dark:text-sky-300 text-xs font-bold">
             1
           </span>
-          Reference Audio File
-          <span className="text-rose-500 font-bold">*</span>
+          Reference Audio
+          <span className="text-rose-500 font-bold" aria-hidden="true">*</span>
         </label>
         <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-          WAV (Max 20MB)
+          WAV, MP3, M4A, OGG, FLAC • Max 20 MB
         </span>
       </div>
 
       <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-        Upload a clear recording of the voice you want to clone (3 to 15 seconds works best).
+        Upload a clear speech recording (3 to 10 seconds works best).
       </p>
 
-      {isConvertingAudio ? (
+      {isProcessing ? (
         <div className="border-2 border-dashed border-sky-400 dark:border-sky-500 rounded-xl p-8 text-center bg-sky-50/50 dark:bg-sky-950/30 flex flex-col items-center justify-center gap-3">
-          <div className="w-12 h-12 rounded-full bg-sky-100 dark:bg-sky-900 text-sky-600 dark:text-sky-300 flex items-center justify-center animate-pulse">
-            <Loader2 className="w-6 h-6 animate-spin" />
+          <div className="w-11 h-11 rounded-full bg-sky-100 dark:bg-sky-900 text-sky-600 dark:text-sky-300 flex items-center justify-center">
+            <Loader2 className="w-5 h-5 animate-spin" />
           </div>
           <div>
             <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-              Converting Audio to WAV Format...
+              Validating &amp; Preparing Audio...
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Optimizing reference audio for the IndicF5 voice model
+              Checking audio integrity and converting format if needed
             </p>
           </div>
         </div>
       ) : !file ? (
         <div
+          role="button"
+          tabIndex={disabled ? -1 : 0}
+          aria-label="Upload reference audio file"
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          onClick={() => fileInputRef.current?.click()}
-          className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-all duration-200 flex flex-col items-center justify-center gap-3 ${
-            isDragging
-              ? 'border-sky-500 dark:border-sky-400 bg-sky-50/60 dark:bg-sky-950/40 scale-[1.01]'
-              : 'border-slate-200 dark:border-slate-700/80 hover:border-sky-400 dark:hover:border-sky-500 bg-slate-50/60 dark:bg-slate-800/40 hover:bg-sky-50/20 dark:hover:bg-slate-800/70'
-          }`}
+          onClick={() => !disabled && fileInputRef.current?.click()}
+          onKeyDown={(e) => {
+            if (!disabled && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              fileInputRef.current?.click();
+            }
+          }}
+          className={`border-2 border-dashed rounded-xl p-8 text-center transition-all duration-200 flex flex-col items-center justify-center gap-3 ${disabled
+              ? 'opacity-60 cursor-not-allowed border-slate-200 dark:border-slate-700'
+              : isDragging
+                ? 'border-sky-500 dark:border-sky-400 bg-sky-50/60 dark:bg-sky-950/40 cursor-pointer'
+                : 'border-slate-200 dark:border-slate-700/80 hover:border-sky-400 dark:hover:border-sky-500 bg-slate-50/60 dark:bg-slate-800/40 hover:bg-sky-50/20 dark:hover:bg-slate-800/70 cursor-pointer'
+            }`}
         >
           <div className="w-12 h-12 rounded-full bg-sky-100/80 dark:bg-sky-950/80 text-sky-600 dark:text-sky-400 flex items-center justify-center">
-            <UploadCloud className="w-6 h-6" />
+            <UploadCloud className="w-6 h-6" aria-hidden="true" />
           </div>
-
           <div>
             <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-              <span className="text-sky-600 dark:text-sky-400 font-semibold hover:underline">Click to upload</span> or drag and drop
+              Drag and drop your recording, or{' '}
+              <span className="text-sky-600 dark:text-sky-400 font-semibold underline">browse files</span>
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Supports .wav, .mp3, .m4a (Auto-converts to 16-bit WAV, Max 20MB)
+              Minimum 0.5 seconds • Clean speech without background music
             </p>
           </div>
         </div>
@@ -188,14 +183,19 @@ export default function AudioUpload({ file, onFileSelect, onRemoveFile, onError 
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-lg bg-sky-500/10 dark:bg-sky-500/20 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
-                <FileAudio className="w-5 h-5" />
+                <FileAudio className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="min-w-0">
-                <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate" title={file.name}>
+                <p
+                  className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate"
+                  title={file.name}
+                  data-testid="uploaded-filename"
+                >
                   {file.name}
                 </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {formatFileSize(file.size)} • {file.type || 'audio'}
+                <p className="text-xs text-slate-500 dark:text-slate-400" data-testid="uploaded-file-meta">
+                  {duration ? `${formatAudioDuration(duration)} • ` : ''}
+                  {formatAudioSize(file.size)}
                 </p>
               </div>
             </div>
@@ -203,33 +203,48 @@ export default function AudioUpload({ file, onFileSelect, onRemoveFile, onError 
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
+                disabled={disabled}
                 onClick={() => fileInputRef.current?.click()}
-                className="text-xs text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/70 hover:bg-sky-100 dark:hover:bg-sky-900/60 border border-sky-200 dark:border-sky-800 px-2.5 py-1.5 rounded-lg font-medium transition-colors"
+                className="inline-flex items-center gap-1 text-xs text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/70 hover:bg-sky-100 dark:hover:bg-sky-900/60 border border-sky-200 dark:border-sky-800 px-2.5 py-1.5 rounded-lg font-medium transition-colors disabled:opacity-50"
               >
-                Change
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Replace</span>
               </button>
               <button
                 type="button"
-                onClick={onRemoveFile}
-                title="Remove audio"
-                className="text-slate-400 hover:text-rose-500 dark:hover:text-rose-400 p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
+                disabled={disabled}
+                onClick={handleRemove}
+                aria-label="Remove audio"
+                className="inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors disabled:opacity-50"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Remove</span>
               </button>
             </div>
           </div>
 
-          {/* Reference Audio Player Preview */}
           {previewUrl && (
             <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/80">
               <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wider block mb-1.5">
                 Reference Audio Preview
               </span>
-              <audio controls src={previewUrl} className="w-full h-9 rounded-lg" />
+              <audio
+                controls
+                src={previewUrl}
+                aria-label="Reference audio preview"
+                className="w-full h-9 rounded-lg"
+              />
             </div>
           )}
         </div>
       )}
-    </div>
+
+      <div className="mt-4 flex items-start gap-2 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 px-3 py-2.5 text-[11px] text-slate-600 dark:text-slate-400">
+        <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" aria-hidden="true" />
+        <span>
+          <strong>Consent Notice:</strong> Upload only voice recordings that you own or have explicit authorization to clone. Do not use this tool for impersonation or bypassing voice authentication.
+        </span>
+      </div>
+    </section>
   );
 }

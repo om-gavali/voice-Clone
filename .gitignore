@@ -8,7 +8,9 @@ venv/
 # Django and local data
 *.sqlite3
 /Voice-Cloning/media/generated/
-
+PROJECT_UNDERSTANDING.md
+BACKEND_DOCUMENTATION.md
+README.md
 # Frontend dependencies and build output
 /voice_cloning_frontend/node_modules/
 /voice_cloning_frontend/dist/

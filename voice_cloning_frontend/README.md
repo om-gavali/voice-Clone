@@ -1,16 +1,41 @@
-# React + Vite
+# VoiceClone Studio — Frontend (`voice_cloning_frontend/`)
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19 + Vite 8 + Tailwind CSS 3 single-page web interface for **VoiceClone Studio** powered by **Maya 2 Native**.
 
-Currently, two official plugins are available:
+## Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Reference Audio Upload:** Drag-and-drop or browse `.wav`, `.mp3`, `.m4a`, `.ogg`, and `.flac` files up to 20 MB, with automatic browser-side conversion of non-WAV files to 16-bit PCM WAV, duration/size inspection, inline audio preview, replace/remove controls, and consent notice.
+- **Optional Reference Transcript:** Enables Maya 2's in-context speaker conditioning (`icl_spk`) when provided, or speaker-embedding conditioning (`spk`) when omitted.
+- **Target Text Editor:** Multiline editor with character/word counters, clear button, and empty-input validation.
+- **12-Language Selector:** Assamese, Bengali, English, Gujarati, Hindi (default), Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil, and Telugu with native scripts.
+- **WAV Playback & Download:** Displays real backend metadata (duration, language, generation time, conditioning mode), non-autoplaying HTML5 audio player, direct WAV download, and Generate Again action.
+- **Light / Dark Theme:** Accessible theme toggle persisted in `localStorage`.
 
-## React Compiler
+## Setup & Commands
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+```bash
+cd voice_cloning_frontend
+npm install
 
-## Expanding the Oxlint configuration
+# Start local development server (http://localhost:5173, proxies /voice -> http://127.0.0.1:8000)
+npm run dev
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+# Run automated Vitest + React Testing Library suite
+npm test
+
+# Run Oxlint static checks
+npm run lint
+
+# Build production bundle into dist/
+npm run build
+```
+
+## Production Configuration
+
+Copy `.env.example` to `.env.production` if your frontend and Django backend are hosted on separate origins:
+
+```env
+VITE_API_BASE_URL=https://api.yourdomain.com
+```
+
+If served behind the same reverse proxy (e.g. Nginx forwarding `/voice/` to Django), leave `VITE_API_BASE_URL` empty.

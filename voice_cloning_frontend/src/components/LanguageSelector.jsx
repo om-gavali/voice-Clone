@@ -1,105 +1,69 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React from 'react';
 import { Globe } from 'lucide-react';
+import { MAYA_LANGUAGES } from '../constants/languages';
 
-/**
- * All 11 languages supported by the ai4bharat/IndicF5 model.
- * code   – BCP-47/ISO language code (sent to backend as `language`)
- * label  – English display name
- * native – Script name in the language itself
- * flag   – Country-flag emoji representative of the language
- */
-export const INDICF5_LANGUAGES = [
-  { code: 'hi',  label: 'Hindi',     native: 'हिन्दी',      flag: '🇮🇳' },
-  { code: 'bn',  label: 'Bengali',   native: 'বাংলা',       flag: '🇧🇩' },
-  { code: 'te',  label: 'Telugu',    native: 'తెలుగు',      flag: '🇮🇳' },
-  { code: 'mr',  label: 'Marathi',   native: 'मराठी',       flag: '🇮🇳' },
-  { code: 'ta',  label: 'Tamil',     native: 'தமிழ்',       flag: '🇮🇳' },
-  { code: 'gu',  label: 'Gujarati',  native: 'ગુજરાતી',     flag: '🇮🇳' },
-  { code: 'kn',  label: 'Kannada',   native: 'ಕನ್ನಡ',       flag: '🇮🇳' },
-  { code: 'ml',  label: 'Malayalam', native: 'മലയാളം',      flag: '🇮🇳' },
-  { code: 'pa',  label: 'Punjabi',   native: 'ਪੰਜਾਬੀ',      flag: '🇮🇳' },
-  { code: 'or',  label: 'Odia',      native: 'ଓଡ଼ିଆ',       flag: '🇮🇳' },
-  { code: 'as',  label: 'Assamese',  native: 'অসমীয়া',     flag: '🇮🇳' },
-];
-
-export default function LanguageSelector({ selectedLanguage, onSelectLanguage }) {
-  const scrollRef = useRef(null);
-  const [showLeftFade, setShowLeftFade] = useState(false);
-  const [showRightFade, setShowRightFade] = useState(false);
-
-  const checkFades = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    setShowLeftFade(el.scrollLeft > 8);
-    setShowRightFade(el.scrollLeft + el.clientWidth < el.scrollWidth - 8);
-  };
-
-  useEffect(() => {
-    checkFades();
-    window.addEventListener('resize', checkFades);
-    return () => window.removeEventListener('resize', checkFades);
-  }, []);
-
+export default function LanguageSelector({
+  selectedLanguage,
+  onSelectLanguage,
+  disabled = false,
+}) {
   return (
-    <div className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/90 backdrop-blur-sm sticky top-[57px] sm:top-[61px] z-20 transition-colors duration-200">
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-2.5 flex items-center gap-3">
-        {/* Label */}
-        <div className="flex items-center gap-1.5 shrink-0 text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide select-none">
-          <Globe className="w-3.5 h-3.5 text-sky-500" />
-          <span className="hidden sm:inline">Language</span>
-        </div>
-
-        {/* Fade + scrollable pill row */}
-        <div className="relative flex-1 min-w-0">
-          {/* Left fade */}
-          {showLeftFade && (
-            <div className="pointer-events-none absolute left-0 top-0 bottom-0 w-8 bg-gradient-to-r from-white dark:from-slate-900 to-transparent z-10" />
-          )}
-
-          <div
-            ref={scrollRef}
-            onScroll={checkFades}
-            className="flex items-center gap-1.5 overflow-x-auto scroll-smooth no-scrollbar pb-0.5"
-            style={{ scrollbarWidth: 'none' }}
-          >
-            {INDICF5_LANGUAGES.map((lang) => {
-              const isActive = selectedLanguage === lang.code;
-              return (
-                <button
-                  key={lang.code}
-                  type="button"
-                  id={`lang-btn-${lang.code}`}
-                  onClick={() => onSelectLanguage(lang.code)}
-                  title={`${lang.label} (${lang.native})`}
-                  className={`
-                    flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium
-                    whitespace-nowrap transition-all duration-200 shrink-0 cursor-pointer
-                    ${isActive
-                      ? 'bg-gradient-to-r from-sky-500 to-indigo-500 text-white shadow-sm shadow-sky-400/30 scale-105'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-sky-50 dark:hover:bg-slate-700 hover:text-sky-700 dark:hover:text-sky-300 hover:border-sky-200 dark:hover:border-slate-600 border border-transparent'
-                    }
-                  `}
-                >
-                  <span className="text-sm leading-none">{lang.flag}</span>
-                  <span className="hidden sm:inline">{lang.label}</span>
-                  <span
-                    className={`font-normal text-[10px] leading-none ${
-                      isActive ? 'text-white/80' : 'text-slate-400 dark:text-slate-500'
-                    }`}
-                  >
-                    {lang.native}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Right fade */}
-          {showRightFade && (
-            <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-white dark:from-slate-900 to-transparent z-10" />
-          )}
-        </div>
+    <section
+      aria-label="Target language section"
+      className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-soft p-5 sm:p-6 transition-colors duration-200"
+    >
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <span
+          id="target-language-label"
+          className="text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2"
+        >
+          <span className="flex items-center justify-center w-6 h-6 rounded-full bg-sky-100 dark:bg-sky-950/80 text-sky-700 dark:text-sky-300 text-xs font-bold">
+            4
+          </span>
+          Target Language
+        </span>
+        <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+          <Globe className="w-3.5 h-3.5 text-sky-500" aria-hidden="true" />
+          12 Languages
+        </span>
       </div>
-    </div>
+
+      <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
+        Select the language of the target text. Synthesis quality and voice similarity vary by language and reference clip clarity.
+      </p>
+
+      <div
+        role="radiogroup"
+        aria-labelledby="target-language-label"
+        className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2"
+      >
+        {MAYA_LANGUAGES.map((lang) => {
+          const isSelected = selectedLanguage === lang.code;
+          return (
+            <button
+              key={lang.code}
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              id={`lang-btn-${lang.code}`}
+              disabled={disabled}
+              onClick={() => onSelectLanguage(lang.code)}
+              className={`flex flex-col items-start px-3 py-2.5 rounded-xl border text-left transition-all duration-150 disabled:opacity-60 ${isSelected
+                  ? 'border-sky-500 bg-sky-50/80 dark:bg-sky-950/50 text-sky-900 dark:text-sky-100 ring-2 ring-sky-500/20 shadow-xs'
+                  : 'border-slate-200 dark:border-slate-700/80 bg-slate-50/50 dark:bg-slate-800/40 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600'
+                }`}
+            >
+              <span className="text-xs font-semibold leading-tight">{lang.label}</span>
+              <span
+                className={`text-[11px] mt-0.5 ${isSelected ? 'text-sky-700 dark:text-sky-300' : 'text-slate-500 dark:text-slate-400'
+                  }`}
+              >
+                {lang.native}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
   );
 }

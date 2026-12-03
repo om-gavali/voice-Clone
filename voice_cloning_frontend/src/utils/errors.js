@@ -1,32 +1,21 @@
 /**
- * Centralised error utilities for the Voice Cloning frontend.
- * Provides consistent error classification, user-friendly messaging,
- * and structured error objects used across API, UI, and hooks.
+ * Centralized error classification and user-facing messaging for VoiceClone Studio.
  */
 
-/** @enum {string} All recognised error categories */
 export const ErrorCategory = {
-  NETWORK: 'NETWORK',       // Backend unreachable / DNS / CORS
-  TIMEOUT: 'TIMEOUT',       // Request exceeded time limit
-  VALIDATION: 'VALIDATION', // Bad input fields (speed, pitch, etc.)
-  SERVER: 'SERVER',         // Backend 5xx / model crash
-  AUTH: 'AUTH',             // 401 / 403
-  NOT_FOUND: 'NOT_FOUND',   // 404 endpoint missing
-  AUDIO: 'AUDIO',           // Bad audio data / decode failure
-  ABORT: 'ABORT',           // Request was intentionally cancelled
-  UNKNOWN: 'UNKNOWN',       // Catch-all
+  NETWORK: 'NETWORK',
+  TIMEOUT: 'TIMEOUT',
+  VALIDATION: 'VALIDATION',
+  RATE_LIMIT: 'RATE_LIMIT',
+  SERVER: 'SERVER',
+  AUTH: 'AUTH',
+  NOT_FOUND: 'NOT_FOUND',
+  AUDIO: 'AUDIO',
+  ABORT: 'ABORT',
+  UNKNOWN: 'UNKNOWN',
 };
 
-/**
- * A structured error enriched with category and optional hint.
- */
 export class VoiceCloneError extends Error {
-  /**
-   * @param {string} message - Human-readable message shown to the user
-   * @param {string} category - One of ErrorCategory values
-   * @param {string} [hint] - Optional troubleshooting tip
-   * @param {Error} [cause] - Original underlying error
-   */
   constructor(message, category = ErrorCategory.UNKNOWN, hint = null, cause = null) {
     super(message);
     this.name = 'VoiceCloneError';
@@ -36,24 +25,15 @@ export class VoiceCloneError extends Error {
   }
 }
 
-/**
- * Inspect any thrown value and return a normalised VoiceCloneError.
- *
- * @param {unknown} err - Anything thrown (Error, string, object, etc.)
- * @param {string} [context] - Short description of where the error occurred (for logging)
- * @returns {VoiceCloneError}
- */
-export function classifyError(err, context = '') {
+export function classifyError(err) {
   if (err instanceof VoiceCloneError) return err;
 
   const msg = (err?.message || String(err) || 'Unknown error').toLowerCase();
 
-  // Intentional abort — don't surface to the user as an error
   if (err?.name === 'AbortError' || msg.includes('aborted') || msg.includes('abort')) {
     return new VoiceCloneError('Request was cancelled.', ErrorCategory.ABORT, null, err);
   }
 
-  // Network / CORS / DNS
   if (
     err?.name === 'TypeError' ||
     msg.includes('failed to fetch') ||
@@ -64,97 +44,94 @@ export function classifyError(err, context = '') {
     msg.includes('net::err_')
   ) {
     return new VoiceCloneError(
-      'Cannot reach the backend server. Check that Django is running and CORS is configured.',
+      'Unable to reach the voice cloning server. Verify the backend service is running.',
       ErrorCategory.NETWORK,
-      'Run: python manage.py runserver',
+      'Check network connectivity and CORS/proxy configuration.',
       err
     );
   }
 
-  // Timeout
   if (msg.includes('timeout') || msg.includes('timed out') || err?.name === 'TimeoutError') {
     return new VoiceCloneError(
-      'The request timed out. The model may still be loading or the server is overloaded.',
+      'The request timed out while waiting for speech generation.',
       ErrorCategory.TIMEOUT,
-      'Try again in a moment, or reduce the length of your target text.',
+      'Try shorter target text or wait a moment if the model is still loading.',
       err
     );
   }
 
-  // Validation errors from backend (specific field messages)
+  if (msg.includes('429') || msg.includes('too many requests') || msg.includes('throttled')) {
+    return new VoiceCloneError(
+      err?.message || 'Too many requests. Please wait before trying again.',
+      ErrorCategory.RATE_LIMIT,
+      'Wait a few seconds before submitting another synthesis request.',
+      err
+    );
+  }
+
   if (
-    msg.includes('speed must be') ||
-    msg.includes('pitch_shift must be') ||
-    msg.includes('cfg_strength must be') ||
-    msg.includes('reference_audio is required') ||
-    msg.includes('reference_text') ||
+    msg.includes('reference_audio') ||
+    msg.includes('reference audio') ||
     msg.includes('target_text') ||
-    msg.includes('is required') ||
-    (msg.includes('invalid') && (msg.includes('speed') || msg.includes('pitch') || msg.includes('cfg')))
+    msg.includes('target text') ||
+    msg.includes('unsupported') ||
+    msg.includes('too short') ||
+    msg.includes('too large') ||
+    msg.includes('corrupted') ||
+    msg.includes('wav') ||
+    msg.includes('language')
   ) {
     return new VoiceCloneError(
-      err?.message || 'One of your inputs failed validation on the server.',
+      err?.message || 'One or more inputs failed validation.',
       ErrorCategory.VALIDATION,
-      'Check that speed is 0.3–2.5, pitch is -6 to +6, and CFG is 1.0–3.5.',
+      'Check that your reference audio is a valid recording (>= 0.5s, max 20 MB) and target text is not empty.',
       err
     );
   }
 
-  // Server / model errors
   if (
     msg.includes('500') ||
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
     msg.includes('internal server error') ||
-    msg.includes('something went wrong') ||
     msg.includes('generation failed') ||
-    msg.includes('inference') ||
-    msg.includes('model')
+    msg.includes('busy')
   ) {
     return new VoiceCloneError(
-      err?.message || 'The backend encountered an error during voice generation.',
+      err?.message || 'The server encountered an error during voice generation.',
       ErrorCategory.SERVER,
-      'Check the Django server console for traceback details.',
+      'Please try again shortly or inspect the server logs.',
       err
     );
   }
 
-  // Auth errors
   if (msg.includes('401') || msg.includes('403') || msg.includes('unauthorized') || msg.includes('forbidden')) {
     return new VoiceCloneError(
-      'Access denied by the server (401/403).',
+      'Access denied by the server.',
       ErrorCategory.AUTH,
-      'Check your backend authentication configuration.',
+      null,
       err
     );
   }
 
-  // Not found
   if (msg.includes('404') || msg.includes('not found')) {
     return new VoiceCloneError(
-      'The API endpoint was not found (404). Check your backend URL.',
+      'The voice cloning API endpoint could not be found.',
       ErrorCategory.NOT_FOUND,
-      'Ensure the backend route is: POST /voice/clone/',
+      'Ensure the backend exposes POST /voice/clone/.',
       err
     );
   }
 
-  // Audio decode / base64 errors
-  if (
-    msg.includes('base64') ||
-    msg.includes('audio data') ||
-    msg.includes('decode') ||
-    msg.includes('audio_data') ||
-    msg.includes('audio_base64') ||
-    msg.includes('blob')
-  ) {
+  if (msg.includes('decode') || msg.includes('audio')) {
     return new VoiceCloneError(
-      err?.message || 'The generated audio data could not be decoded.',
+      err?.message || 'Could not process the audio response.',
       ErrorCategory.AUDIO,
-      'The backend may have returned malformed audio. Check the server response.',
+      null,
       err
     );
   }
 
-  // Fallback
   return new VoiceCloneError(
     err?.message || 'An unexpected error occurred.',
     ErrorCategory.UNKNOWN,
@@ -163,40 +140,17 @@ export function classifyError(err, context = '') {
   );
 }
 
-/**
- * Returns a user-friendly title for each error category.
- * @param {string} category
- * @returns {string}
- */
 export function getErrorTitle(category) {
   switch (category) {
     case ErrorCategory.NETWORK:    return 'Connection Failed';
     case ErrorCategory.TIMEOUT:    return 'Request Timed Out';
-    case ErrorCategory.VALIDATION: return 'Invalid Parameters';
+    case ErrorCategory.VALIDATION: return 'Invalid Input';
+    case ErrorCategory.RATE_LIMIT: return 'Rate Limit Exceeded';
     case ErrorCategory.SERVER:     return 'Server Error';
     case ErrorCategory.AUTH:       return 'Access Denied';
     case ErrorCategory.NOT_FOUND:  return 'Endpoint Not Found';
-    case ErrorCategory.AUDIO:      return 'Audio Decode Error';
+    case ErrorCategory.AUDIO:      return 'Audio Processing Error';
     case ErrorCategory.ABORT:      return 'Request Cancelled';
     default:                       return 'Voice Generation Failed';
-  }
-}
-
-/**
- * Returns a lucide icon name string for each error category.
- * @param {string} category
- * @returns {string}
- */
-export function getErrorIcon(category) {
-  switch (category) {
-    case ErrorCategory.NETWORK:    return 'WifiOff';
-    case ErrorCategory.TIMEOUT:    return 'Clock';
-    case ErrorCategory.VALIDATION: return 'BadgeAlert';
-    case ErrorCategory.SERVER:     return 'ServerCrash';
-    case ErrorCategory.AUTH:       return 'ShieldOff';
-    case ErrorCategory.NOT_FOUND:  return 'SearchX';
-    case ErrorCategory.AUDIO:      return 'AudioWaveform';
-    case ErrorCategory.ABORT:      return 'CircleX';
-    default:                       return 'AlertCircle';
   }
 }

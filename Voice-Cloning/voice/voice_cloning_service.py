@@ -1,6 +1,10 @@
+"""Voice Cloning Service powered by Maya 2 Native (maya-research/maya2-native)."""
 
+import logging
 import os
 import re
+
+os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
 import tempfile
 import threading
 from pathlib import Path
@@ -9,482 +13,280 @@ import numpy as np
 import soundfile as sf
 import torch
 
-from huggingface_hub import hf_hub_download
-from safetensors.torch import load_file
-
-from f5_tts.model import DiT
-from f5_tts.infer.utils_infer import (
-    infer_process,
-    load_model,
-    load_vocoder,
-    preprocess_ref_audio_text,
-)
+from maya3 import Maya3TTS
 
 from .audio_utils import (
+    DEFAULT_SPEED,
     apply_fades,
-    apply_tone_profile,
+    apply_speed,
     ensure_mono,
     peak_normalize,
+    validate_speed,
 )
 
+logger = logging.getLogger(__name__)
 
-MODEL_CONFIG = {
-    "dim": 1024,
-    "depth": 22,
-    "heads": 16,
-    "ff_mult": 2,
-    "text_dim": 512,
-    "conv_layers": 4,
-}
+SAMPLE_RATE = 24000
+DEFAULT_LANGUAGE = "hi"
+SUPPORTED_LANGUAGES = [
+    "as", "bn", "en", "gu", "hi", "kn", "ml", "mr", "or", "pa", "ta", "te",
+]
 
-MEL_SPEC_TYPE = "vocos"
-DEFAULT_CFG = 2.0
+MIN_REF_SECONDS = 0.5
+MAX_UPLOAD_REF_SECONDS = 300.0
+DEFAULT_MAX_REF_SECONDS = 10.0
+DEFAULT_LOCK_TIMEOUT_SECONDS = 120.0
 
-MIN_SPEED = 0.3
-MAX_SPEED = 2.5
-
-TERMINAL_PUNCTUATION = {
-    ".", "!", "?", "…", "।", ";", ":"
-}
+TERMINAL_PUNCTUATION = {".", "!", "?", "…", "।", "॥", ";", ":"}
+CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
-PROFESSIONAL_TONES = {
-    "formal": {
-        "name": "Corporate & Formal",
-        "description": "Clear, articulate, balanced delivery for business meetings, training, and presentations.",
-        "cfg_strength": 2.0,
-        "pitch_shift": 0.0,
-        "eq": [
-            {"freq": 2800, "gain": 1.5, "q": 1.0}
-        ],
-    },
-
-    "executive": {
-        "name": "Executive & Authoritative",
-        "description": "Deep, commanding, steady presence with chest resonance for leadership and keynotes.",
-        "cfg_strength": 2.2,
-        "pitch_shift": -1.2,
-        "eq": [
-            {"freq": 180, "gain": 2.5, "q": 1.0},
-            {"freq": 3000, "gain": 1.0, "q": 1.0},
-        ],
-    },
-
-    "broadcast": {
-        "name": "News & Media Broadcast",
-        "description": "Dynamic, articulate, high-clarity broadcast standard for news and media.",
-        "cfg_strength": 2.4,
-        "pitch_shift": 0.3,
-        "eq": [
-            {"freq": 200, "gain": 1.5, "q": 1.0},
-            {"freq": 3200, "gain": 2.0, "q": 1.0},
-        ],
-    },
-
-    "narrator": {
-        "name": "Documentary & Storyteller",
-        "description": "Warm, immersive, rich cadence with subtle high-end smoothing for long-form listening.",
-        "cfg_strength": 1.9,
-        "pitch_shift": -0.8,
-        "eq": [
-            {"freq": 220, "gain": 2.0, "q": 1.0},
-            {"freq": 7500, "gain": -0.8, "q": 1.0},
-        ],
-    },
-
-    "customer_support": {
-        "name": "Customer Support & Friendly",
-        "description": "Welcoming, polite, empathetic, and clear delivery for client-facing communication.",
-        "cfg_strength": 1.8,
-        "pitch_shift": 0.8,
-        "eq": [
-            {"freq": 3200, "gain": 1.8, "q": 1.0},
-            {"freq": 300, "gain": 1.0, "q": 1.0},
-        ],
-    },
-
-    "neutral": {
-        "name": "Natural & Neutral",
-        "description": "Direct reproduction preserving the reference speaker style without acoustic shaping.",
-        "cfg_strength": 2.0,
-        "pitch_shift": 0.0,
-        "eq": [],
-    },
-}
+class ModelInitializationError(RuntimeError):
+    """Raised when Maya 2 Native fails to load or initialize on the host device."""
 
 
-_ALIASES_BY_TONE = {
-    "formal": (
-        "professional",
-        "business",
-        "corporate"
-    ),
-
-    "executive": (
-        "authoritative",
-        "leadership"
-    ),
-
-    "broadcast": (
-        "news",
-        "news_anchor",
-        "journalism"
-    ),
-
-    "narrator": (
-        "documentary",
-        "storytelling",
-        "audiobook"
-    ),
-
-    "customer_support": (
-        "friendly",
-        "support",
-        "empathetic"
-    ),
-
-    "neutral": (
-        "natural",
-        "default"
-    ),
-}
+class ModelBusyError(RuntimeError):
+    """Raised when the inference worker cannot acquire the GPU lock within timeout."""
 
 
-TONE_ALIASES = {
-    tone: tone for tone in PROFESSIONAL_TONES
-}
-
-for tone, aliases in _ALIASES_BY_TONE.items():
-    TONE_ALIASES.update({
-        alias: tone for alias in aliases
-    })
-
-
-def resolve_tone(tone):
-    key = TONE_ALIASES.get(
-        str(tone).lower().strip()
-    )
-
-    if key is None:
-        raise ValueError(f"Unsupported tone: {tone}")
-
-    return key
-
-
-def normalize_text_for_human_tone(text):
-    cleaned = re.sub(
-        r"\s+",
-        " ",
-        str(text or "")
-    ).strip()
-
+def ensure_terminal_punctuation(text):
+    """Sanitize control characters, normalize whitespace, and ensure terminal punctuation."""
+    cleaned = CONTROL_CHARS_RE.sub("", str(text or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if cleaned and cleaned[-1] not in TERMINAL_PUNCTUATION:
         cleaned += "."
-
     return cleaned
 
 
+def _parse_positive_float_env(name, default, minimum, maximum):
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+        return max(minimum, min(maximum, value))
+    except ValueError:
+        logger.warning("Invalid %s=%r; using default %s", name, raw, default)
+        return default
+
+
 class VoiceCloningService:
+    """Thread-safe zero-shot voice cloning service backed by Maya3TTS."""
 
-    def __init__(self):
-
+    def __init__(self, repo_id=None, device=None, eager_load=None, lock_timeout=None):
         self._inference_lock = threading.Lock()
+        self._init_lock = threading.Lock()
+        self._model = None
 
-        requested_device = os.getenv(
-            "INDICF5_DEVICE",
-            "cuda" if torch.cuda.is_available() else "cpu"
+        requested_device = device or os.getenv(
+            "MAYA2_DEVICE",
+            "cuda" if torch.cuda.is_available() else "cpu",
         )
 
         if requested_device.startswith("cuda") and not torch.cuda.is_available():
-            raise RuntimeError(
-                "INDICF5_DEVICE requests CUDA, but CUDA is unavailable."
+            raise ModelInitializationError(
+                "MAYA2_DEVICE requests CUDA, but CUDA is unavailable."
             )
 
         self.device = requested_device
-
-        repo_id = os.getenv(
-            "INDICF5_REPO_ID",
-            "ai4bharat/IndicF5"
+        self.repo_id = repo_id or os.getenv(
+            "MAYA2_REPO_ID",
+            "maya-research/maya2-native",
+        )
+        self.max_ref_seconds = _parse_positive_float_env(
+            "MAYA2_MAX_REF_SECONDS", DEFAULT_MAX_REF_SECONDS, 1.0, 30.0
+        )
+        self.lock_timeout = (
+            float(lock_timeout)
+            if lock_timeout is not None
+            else _parse_positive_float_env(
+                "MAYA2_LOCK_TIMEOUT_SECONDS", DEFAULT_LOCK_TIMEOUT_SECONDS, 1.0, 600.0
+            )
         )
 
-        vocab_path = hf_hub_download(
-            repo_id=repo_id,
-            filename="checkpoints/vocab.txt"
-        )
-
-        ckpt_path = hf_hub_download(
-            repo_id=repo_id,
-            filename="model.safetensors"
-        )
-
-        self.vocoder = load_vocoder(
-            vocoder_name=MEL_SPEC_TYPE,
-            is_local=False,
-            device=self.device
-        )
-
-        self.model = load_model(
-            DiT,
-            MODEL_CONFIG,
-            mel_spec_type=MEL_SPEC_TYPE,
-            vocab_file=vocab_path,
-            device=self.device
-        )
-
-        self._load_weights(ckpt_path)
-
-        self.model.eval()
-
-        print("IndicF5 loaded")
-        print("Device:", self.device)
-
-    def _load_weights(self, ckpt_path):
-
-        raw = load_file(
-            ckpt_path,
-            device=self.device
-        )
-
-        state_dict = {
-            key.replace("ema_model._orig_mod.", ""): value
-            for key, value in raw.items()
-            if key.startswith("ema_model.")
-        }
-
-        result = self.model.load_state_dict(
-            state_dict,
-            strict=False
-        )
-
-        if result.missing_keys or result.unexpected_keys:
-            print(
-                "Checkpoint compatibility warning:",
-                len(result.missing_keys),
-                "missing keys,",
-                len(result.unexpected_keys),
-                "unexpected keys"
+        if eager_load is None:
+            eager_load = os.getenv("MAYA2_EAGER_LOAD", "false").lower() in (
+                "1", "true", "yes", "on"
             )
 
-        del raw
-        del state_dict
+        if eager_load:
+            self._ensure_model_loaded()
 
-        if self.device.startswith("cuda"):
-            torch.cuda.empty_cache()
+    @property
+    def is_loaded(self):
+        return self._model is not None
+
+    def _ensure_model_loaded(self):
+        if self._model is not None:
+            return self._model
+
+        with self._init_lock:
+            if self._model is None:
+                logger.info(
+                    "Loading Maya 2 Native model (%s) on device: %s",
+                    self.repo_id,
+                    self.device,
+                )
+                try:
+                    self._model = Maya3TTS.from_pretrained(
+                        self.repo_id,
+                        max_seats=1,
+                        device=self.device,
+                    )
+                except Exception as exc:
+                    logger.exception("Failed to initialize Maya 2 Native model")
+                    raise ModelInitializationError(
+                        "Failed to initialize Maya 2 Native model."
+                    ) from exc
+                logger.info("Maya 2 Native loaded successfully on %s", self.device)
+        return self._model
+
+    @property
+    def model(self):
+        return self._ensure_model_loaded()
 
     def generate(
         self,
         reference_audio,
-        reference_text,
         target_text,
         output_path,
-        speed=1.0,
-        tone="neutral",
-        cfg_strength=None,
-        pitch_shift=None,
-        nfe_step=32,
-        max_ref_seconds=10
+        reference_text="",
+        language=DEFAULT_LANGUAGE,
+        speed=DEFAULT_SPEED,
+        max_ref_seconds=None,
     ):
+        """Synthesize 24 kHz mono WAV speech cloning `reference_audio`."""
+        if not reference_audio:
+            raise ValueError("reference_audio is required.")
 
-        tone_key = resolve_tone(tone)
-
-        profile = PROFESSIONAL_TONES[tone_key]
-
-        cfg = (
-            profile["cfg_strength"]
-            if cfg_strength is None
-            else float(cfg_strength)
-        )
-
-        speed = float(speed)
-
-        if not 1.0 <= cfg <= 3.5:
-            raise ValueError(
-                "cfg_strength must be between 1.0 and 3.5."
-            )
-
-        if not MIN_SPEED <= speed <= MAX_SPEED:
-            raise ValueError(
-                "speed must be between 0.3 and 2.5."
-            )
-
-        if pitch_shift is not None:
-            pitch_shift = float(pitch_shift)
-
-            if not -6.0 <= pitch_shift <= 6.0:
-                raise ValueError(
-                    "pitch_shift must be between -6.0 and +6.0."
-                )
-
-        text = normalize_text_for_human_tone(
-            target_text
-        )
-
-        normalized_ref_text = normalize_text_for_human_tone(
-            reference_text
-        )
-
+        text = ensure_terminal_punctuation(target_text)
         if not text:
             raise ValueError("target_text cannot be empty.")
 
-        if not normalized_ref_text:
-            raise ValueError("reference_text cannot be empty.")
+        lang = str(language or DEFAULT_LANGUAGE).lower().strip()
+        if lang not in SUPPORTED_LANGUAGES:
+            raise ValueError(f"Unsupported language: {lang}")
+
+        parsed_speed = validate_speed(DEFAULT_SPEED if speed is None else speed)
+
+        if not output_path:
+            raise ValueError("output_path is required.")
+
+        ref_limit = (
+            float(max_ref_seconds)
+            if max_ref_seconds is not None
+            else self.max_ref_seconds
+        )
+        ref_limit = max(1.0, min(30.0, ref_limit))
 
         reference_path = str(reference_audio)
+        normalized_ref_text = (
+            ensure_terminal_punctuation(reference_text)
+            if str(reference_text or "").strip()
+            else None
+        )
+        ref_mode = "icl_spk" if normalized_ref_text else "spk"
+
         temp_ref_path = None
-
         try:
+            try:
+                with sf.SoundFile(reference_path, "r") as ref_file:
+                    if ref_file.format != "WAV":
+                        raise ValueError("Reference audio must be a valid WAV file.")
+                    sample_rate = int(ref_file.samplerate)
+                    channels = int(ref_file.channels)
+                    total_frames = int(ref_file.frames)
+                    if sample_rate <= 0 or channels <= 0 or total_frames <= 0:
+                        raise ValueError("Reference audio contains no readable frames.")
 
-            info = sf.info(reference_path)
+                    duration = total_frames / float(sample_rate)
+                    if duration < MIN_REF_SECONDS:
+                        raise ValueError(
+                            f"Reference audio is too short ({duration:.2f}s). "
+                            f"Please upload at least {MIN_REF_SECONDS}s of speech."
+                        )
+                    if duration > MAX_UPLOAD_REF_SECONDS:
+                        raise ValueError(
+                            f"Reference audio exceeds maximum duration of "
+                            f"{int(MAX_UPLOAD_REF_SECONDS)}s."
+                        )
 
-            if info.frames <= 0 or info.samplerate <= 0:
-                raise ValueError("Reference audio is invalid.")
+                    frames_to_read = min(total_frames, int(ref_limit * sample_rate))
+                    audio_slice = ref_file.read(
+                        frames=frames_to_read, dtype="float32", always_2d=True
+                    )
+                    if audio_slice.shape[0] == 0:
+                        raise ValueError("Reference audio file is empty or corrupted.")
+                    if not np.isfinite(audio_slice).all():
+                        raise ValueError("Reference audio contains invalid sample values.")
 
-            duration = info.duration
-
-            if duration <= 0:
-                raise ValueError("Reference audio has invalid duration.")
-
-            if duration > max_ref_seconds:
-
-                audio_data, sample_rate = sf.read(
-                    reference_path,
-                    dtype="float32"
-                )
-
-                trimmed_samples = int(
-                    max_ref_seconds * sample_rate
-                )
-
-                trimmed_data = audio_data[:trimmed_samples]
-
-                with tempfile.NamedTemporaryFile(
-                    suffix=".wav",
-                    delete=False
-                ) as temp_file:
-
-                    temp_ref_path = temp_file.name
-
-                sf.write(
-                    temp_ref_path,
-                    trimmed_data,
-                    sample_rate,
-                    subtype="PCM_16"
-                )
-
-                reference_path = temp_ref_path
-
-            ref_audio, ref_text = preprocess_ref_audio_text(
-                reference_path,
-                normalized_ref_text,
-                clip_short=False
-            )
-
-            ref_data, ref_sr = sf.read(
-                ref_audio,
-                dtype="float32"
-            )
-
-            if ref_data.size == 0 or ref_sr <= 0:
+                    if duration > ref_limit:
+                        with tempfile.NamedTemporaryFile(
+                            suffix=".wav", delete=False
+                        ) as temp_file:
+                            temp_ref_path = temp_file.name
+                        sf.write(
+                            temp_ref_path,
+                            np.clip(audio_slice, -1.0, 1.0),
+                            sample_rate,
+                            subtype="PCM_16",
+                        )
+                        reference_path = temp_ref_path
+            except ValueError:
+                raise
+            except (sf.SoundFileError, RuntimeError, OSError) as exc:
                 raise ValueError(
-                    "Reference audio preprocessing produced empty audio."
+                    "Uploaded reference audio is corrupted or not a valid WAV file."
+                ) from exc
+
+            model = self._ensure_model_loaded()
+
+            acquired = self._inference_lock.acquire(timeout=self.lock_timeout)
+            if not acquired:
+                raise ModelBusyError(
+                    "Voice synthesis worker is busy. Please try again shortly."
                 )
-
-            silence_samples = int(ref_sr * 0.4)
-
-            if ref_data.ndim == 1:
-
-                padded_ref = np.concatenate([
-                    ref_data,
-                    np.zeros(
-                        silence_samples,
-                        dtype=ref_data.dtype
-                    )
-                ])
-
-            else:
-
-                silence_shape = (
-                    silence_samples,
-                    ref_data.shape[1]
+            try:
+                audio = model.generate(
+                    text=text,
+                    lang=lang,
+                    ref_audio=reference_path,
+                    ref_text=normalized_ref_text,
+                    ref_lang=lang,
+                    mode=ref_mode,
+                    normalize=True,
                 )
-
-                padded_ref = np.concatenate([
-                    ref_data,
-                    np.zeros(
-                        silence_shape,
-                        dtype=ref_data.dtype
-                    )
-                ], axis=0)
-
-            sf.write(
-                ref_audio,
-                padded_ref,
-                ref_sr
-            )
-
-            with self._inference_lock:
-
-                with torch.inference_mode():
-
-                    audio, sample_rate, _ = infer_process(
-                        ref_audio,
-                        ref_text,
-                        text,
-                        self.model,
-                        self.vocoder,
-                        mel_spec_type=MEL_SPEC_TYPE,
-                        nfe_step=nfe_step,
-                        cfg_strength=cfg,
-                        speed=speed,
-                        device=self.device
-                    )
+            finally:
+                self._inference_lock.release()
 
             audio = ensure_mono(audio)
+            if audio.size == 0:
+                raise RuntimeError("Maya 2 Native returned empty audio.")
 
-            if audio.size == 0 or sample_rate <= 0:
-                raise RuntimeError(
-                    "IndicF5 returned empty audio."
-                )
-
-            audio = apply_tone_profile(
-                audio,
-                sample_rate,
-                profile,
-                pitch_override=pitch_shift
-            )
-
-            audio = apply_fades(
-                audio,
-                sample_rate
-            )
-
+            audio = apply_speed(audio, rate=parsed_speed)
+            audio = apply_fades(audio, SAMPLE_RATE)
             audio = peak_normalize(audio)
 
-            output_path = Path(output_path)
+            out_path = Path(output_path)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            sf.write(str(out_path), audio, SAMPLE_RATE, subtype="PCM_16")
 
-            output_path.parent.mkdir(
-                parents=True,
-                exist_ok=True
-            )
-
-            sf.write(
-                output_path,
-                audio,
-                sample_rate,
-                subtype="PCM_16"
-            )
-
-            return output_path
-
+            return {
+                "output_path": out_path,
+                "conditioning_mode": ref_mode,
+                "duration_seconds": round(float(audio.size) / SAMPLE_RATE, 2),
+                "sample_rate": SAMPLE_RATE,
+                "language": lang,
+                "speed": parsed_speed,
+                "device": self.device,
+                "model": self.repo_id,
+            }
         finally:
-
             if temp_ref_path:
-
                 try:
                     os.unlink(temp_ref_path)
-
                 except OSError:
-                    pass
+                    logger.warning("Failed to remove temp reference file %s", temp_ref_path)
 
 
 _voice_service = None
@@ -492,15 +294,9 @@ _voice_service_lock = threading.Lock()
 
 
 def get_voice_service():
-
     global _voice_service
-
     if _voice_service is None:
-
         with _voice_service_lock:
-
             if _voice_service is None:
-
                 _voice_service = VoiceCloningService()
-
     return _voice_service
